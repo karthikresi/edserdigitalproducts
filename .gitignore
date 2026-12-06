@@ -21,3 +21,5 @@ Thumbs.db
 serviceAccountKey*.json
 *credentials*.json
 .firebase/
+data/
+

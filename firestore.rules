@@ -1,37 +1,178 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     // Default-deny catch all
     match /{document=**} {
       allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
     }
 
     function isSignedIn() {
       return request.auth != null;
     }
 
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'karthikresi6@gmail.com';
+    }
+
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUrl(url) {
+      return url is string && url.size() <= 1024 && url.matches('^https://.*');
+    }
+
+    function isValidImageSource(url) {
+      return url is string && url.size() <= 1024 && url.matches('^(https://|/|data:image/svg\\+xml).*');
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 300));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'email'])
+        && data.keys().hasOnly(['userId', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt', 'wishlist', 'wishlistPreferences'])
+        && data.userId == userId
+        && data.email is string
+        && data.email.size() <= 256
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 128))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('wishlist' in data) || (data.wishlist is list && data.wishlist.size() <= 100 && (data.wishlist.size() == 0 || data.wishlist[0] is string)))
+        && (!('wishlistPreferences' in data) || (
+          data.wishlistPreferences is map
+          && data.wishlistPreferences.keys().hasOnly(['notifyOnUpdates', 'note', 'updatedAt'])
+          && (!('notifyOnUpdates' in data.wishlistPreferences) || data.wishlistPreferences.notifyOnUpdates is bool)
+          && (!('note' in data.wishlistPreferences) || (data.wishlistPreferences.note is string && data.wishlistPreferences.note.size() <= 500))
+          && (!('updatedAt' in data.wishlistPreferences) || (data.wishlistPreferences.updatedAt is string && data.wishlistPreferences.updatedAt.size() <= 64))
+        ));
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll(['orderId', 'userId', 'customerEmail', 'total', 'downloadAccessCode'])
+        && data.keys().hasOnly(['orderId', 'userId', 'customerEmail', 'customerName', 'total', 'downloadAccessCode', 'itemIds', 'createdAt', 'status'])
+        && data.orderId == orderId
+        && data.userId is string
+        && data.userId.size() <= 128
+        && data.total is number
+        && data.total >= 0
+        && data.total <= 100000
+        && data.customerEmail is string
+        && data.customerEmail.size() <= 256
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 128))
+        && data.downloadAccessCode is string
+        && data.downloadAccessCode.size() <= 64
+        && (!('itemIds' in data) || (data.itemIds is list && data.itemIds.size() <= 50 && (data.itemIds.size() == 0 || data.itemIds[0] is string)))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('status' in data) || (data.status in ['Processing', 'Delivered']));
+    }
+
+    function isValidReview(data, productId, reviewId) {
+      return data.keys().hasAll(['reviewId', 'productId', 'userId', 'userName', 'rating', 'comment', 'createdAt'])
+        && data.keys().hasOnly(['reviewId', 'productId', 'userId', 'userName', 'userPhotoURL', 'rating', 'title', 'comment', 'createdAt'])
+        && data.reviewId == reviewId
+        && data.productId == productId
+        && data.userId is string
+        && data.userId.size() <= 128
+        && data.userName is string
+        && data.userName.size() >= 1
+        && data.userName.size() <= 128
+        && (!('userPhotoURL' in data) || (data.userPhotoURL is string && data.userPhotoURL.size() <= 512))
+        && data.rating is int
+        && data.rating >= 1
+        && data.rating <= 5
+        && (!('title' in data) || (data.title is string && data.title.size() <= 128))
+        && data.comment is string
+        && data.comment.size() >= 3
+        && data.comment.size() <= 1000
+        && data.createdAt is string
+        && data.createdAt.size() <= 64;
+    }
+
+    function isValidSyncedProduct(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'categoryLabel', 'price',
+          'shortDescription', 'fullDescription', 'image', 'source',
+          'externalUrl', 'formats', 'sizes', 'includedContents',
+          'compatibility', 'printingGuidance', 'features',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'categoryLabel', 'price',
+          'shortDescription', 'fullDescription', 'image', 'source',
+          'externalUrl', 'externalId', 'formats', 'sizes', 'includedContents',
+          'compatibility', 'printingGuidance', 'features',
+          'syncedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.category in ['planners-organization', 'kids-activities']
+        && data.categoryLabel is string
+        && data.categoryLabel.size() <= 64
+        && data.price is number
+        && data.price >= 0
+        && data.price <= 10000
+        && data.shortDescription is string
+        && data.shortDescription.size() <= 400
+        && data.fullDescription is string
+        && data.fullDescription.size() <= 4000
+        && isValidImageSource(data.image)
+        && data.source in ['payhip', 'gumroad', 'custom']
+        && isValidUrl(data.externalUrl)
+        && (!('externalId' in data) || (data.externalId is string && data.externalId.size() <= 128))
+        && isValidStringList(data.formats, 10)
+        && isValidStringList(data.sizes, 10)
+        && isValidStringList(data.includedContents, 20)
+        && isValidStringList(data.compatibility, 20)
+        && isValidStringList(data.features, 20)
+        && data.printingGuidance is map
+        && data.printingGuidance.keys().hasAll(['recommendedPaper', 'printerSettings', 'margins'])
+        && data.printingGuidance.keys().hasOnly(['recommendedPaper', 'printerSettings', 'margins', 'bindingTips'])
+        && data.printingGuidance.recommendedPaper is string && data.printingGuidance.recommendedPaper.size() <= 400
+        && data.printingGuidance.printerSettings is string && data.printingGuidance.printerSettings.size() <= 400
+        && data.printingGuidance.margins is string && data.printingGuidance.margins.size() <= 400
+        && (!('bindingTips' in data.printingGuidance) || (data.printingGuidance.bindingTips is string && data.printingGuidance.bindingTips.size() <= 400))
+        && (!('syncedAt' in data) || (data.syncedAt is string && data.syncedAt.size() <= 64))
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
     // User Profiles
     match /users/{userId} {
-      allow read: if isOwner(userId);
-      allow create, update: if isOwner(userId)
-        && request.resource.data.userId == userId
-        && request.resource.data.email is string
-        && request.resource.data.email.size() <= 256
-        && (!('wishlist' in request.resource.data) || (request.resource.data.wishlist is list && request.resource.data.wishlist.size() <= 100));
-      allow delete: if isOwner(userId);
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'createdAt', 'updatedAt', 'wishlist', 'wishlistPreferences']);
+      allow delete: if isValidId(userId) && isOwner(userId);
 
       // User Bookmarked / Saved Items Subcollection
       match /saved/{productId} {
-        allow read, write: if isOwner(userId) && isValidId(productId);
+        allow get, create, update, delete: if isValidId(userId) && isValidId(productId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
       }
     }
 
@@ -39,72 +180,103 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow create: if isSignedIn()
         && isValidId(orderId)
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.orderId == orderId
-        && request.resource.data.total is number
-        && request.resource.data.total >= 0
-        && request.resource.data.customerEmail is string
-        && request.resource.data.customerEmail.size() <= 256
-        && request.resource.data.downloadAccessCode is string
-        && request.resource.data.downloadAccessCode.size() <= 64
-        && (!('status' in request.resource.data) || (request.resource.data.status in ['Processing', 'Delivered']));
+        && isValidOrder(incoming(), orderId)
+        && incoming().userId == request.auth.uid;
 
-      allow read: if isSignedIn() && (
-        resource.data.userId == request.auth.uid ||
-        resource.data.customerEmail == request.auth.token.email
+      allow get: if isValidId(orderId) && isSignedIn() && resource != null && (
+        existing().userId == request.auth.uid ||
+        (isVerifiedUser() && existing().customerEmail == request.auth.token.email)
       );
 
-      // Order owner can update status (e.g. tracking progress or simulation)
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        (isVerifiedUser() && resource.data.customerEmail == request.auth.token.email)
+      );
+
       allow update: if isSignedIn()
-        && (resource.data.userId == request.auth.uid || resource.data.customerEmail == request.auth.token.email)
-        && request.resource.data.userId == resource.data.userId
-        && request.resource.data.orderId == resource.data.orderId
-        && (!('status' in request.resource.data) || (request.resource.data.status in ['Processing', 'Delivered']));
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && (existing().userId == request.auth.uid || (isVerifiedUser() && existing().customerEmail == request.auth.token.email))
+        && incoming().userId == existing().userId
+        && incoming().orderId == existing().orderId
+        && incoming().total == existing().total
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'customerEmail', 'customerName', 'itemIds', 'downloadAccessCode', 'createdAt']);
 
       allow delete: if false;
     }
 
     // Product Customer Reviews
     match /products/{productId}/reviews/{reviewId} {
-      // Anyone can read reviews
-      allow read: if true;
+      allow get: if isValidId(productId) && isValidId(reviewId);
+      allow list: if isValidId(productId) && resource.data.productId == productId;
 
-      // Authenticated users can create reviews
       allow create: if isSignedIn()
         && isValidId(productId)
         && isValidId(reviewId)
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.productId == productId
-        && request.resource.data.rating is int
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5
-        && request.resource.data.comment is string
-        && request.resource.data.comment.size() >= 3
-        && request.resource.data.comment.size() <= 1000
-        && request.resource.data.userName is string
-        && request.resource.data.userName.size() <= 128;
+        && isValidReview(incoming(), productId, reviewId)
+        && incoming().userId == request.auth.uid;
 
-      // Review author can update or delete their own review
-      allow update, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow update: if isSignedIn()
+        && isValidId(productId)
+        && isValidId(reviewId)
+        && isValidReview(incoming(), productId, reviewId)
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().productId == existing().productId
+        && incoming().reviewId == existing().reviewId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'title', 'comment', 'userName', 'userPhotoURL']);
+
+      allow delete: if isSignedIn()
+        && isValidId(productId)
+        && isValidId(reviewId)
+        && existing().userId == request.auth.uid;
     }
 
     // Error Logs Collection (Client Error Logging from ErrorBoundary)
     match /error_logs/{logId} {
       allow create: if isValidId(logId)
-        && request.resource.data.id == logId
-        && request.resource.data.message is string
-        && request.resource.data.message.size() <= 1000
-        && request.resource.data.timestamp is string
-        && request.resource.data.timestamp.size() <= 64
-        && (!('stack' in request.resource.data) || (request.resource.data.stack is string && request.resource.data.stack.size() <= 4000))
-        && (!('componentStack' in request.resource.data) || (request.resource.data.componentStack is string && request.resource.data.componentStack.size() <= 4000))
-        && (!('url' in request.resource.data) || (request.resource.data.url is string && request.resource.data.url.size() <= 512))
-        && (!('userAgent' in request.resource.data) || (request.resource.data.userAgent is string && request.resource.data.userAgent.size() <= 512))
-        && (!('userId' in request.resource.data) || (request.resource.data.userId is string && request.resource.data.userId.size() <= 128))
-        && (!('userEmail' in request.resource.data) || (request.resource.data.userEmail is string && request.resource.data.userEmail.size() <= 256));
+        && incoming().keys().hasAll(['id', 'message', 'timestamp'])
+        && incoming().keys().hasOnly(['id', 'message', 'stack', 'componentStack', 'url', 'userAgent', 'userId', 'userEmail', 'timestamp'])
+        && incoming().id == logId
+        && incoming().message is string
+        && incoming().message.size() <= 1000
+        && incoming().timestamp is string
+        && incoming().timestamp.size() <= 64
+        && (!('stack' in incoming()) || (incoming().stack is string && incoming().stack.size() <= 4000))
+        && (!('componentStack' in incoming()) || (incoming().componentStack is string && incoming().componentStack.size() <= 4000))
+        && (!('url' in incoming()) || (incoming().url is string && incoming().url.size() <= 512))
+        && (!('userAgent' in incoming()) || (incoming().userAgent is string && incoming().userAgent.size() <= 512))
+        && (!('userId' in incoming()) || (incoming().userId is string && incoming().userId.size() <= 128))
+        && (!('userEmail' in incoming()) || (incoming().userEmail is string && incoming().userEmail.size() <= 256));
 
-      // Strictly deny reading, editing, or deleting error logs via client to protect diagnostics
       allow read, update, delete: if false;
+    }
+
+    // Synced External Store Products (Payhip, Gumroad, Automation Webhooks)
+    match /synced_products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.source in ['payhip', 'gumroad', 'custom'];
+
+      allow create: if isAdmin()
+        && isValidId(productId)
+        && isValidSyncedProduct(incoming())
+        && incoming().id == productId;
+
+      allow update: if isAdmin()
+        && isValidId(productId)
+        && isValidSyncedProduct(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'categoryLabel', 'price',
+          'shortDescription', 'fullDescription', 'image', 'source',
+          'externalUrl', 'externalId', 'formats', 'sizes',
+          'includedContents', 'compatibility', 'printingGuidance',
+          'features', 'syncedAt', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(productId);
     }
   }
 }

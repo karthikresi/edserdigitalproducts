@@ -25,12 +25,18 @@ import { GeminiChatModal } from './components/GeminiChatModal';
 import { CreativeStudioModal } from './components/CreativeStudioModal';
 import { UserLibraryModal } from './components/UserLibraryModal';
 import { WishlistModal } from './components/WishlistModal';
+import { StoreSyncModal } from './components/StoreSyncModal';
 import { voiceService, VoiceCommandResult } from './utils/speech';
 import { triggerHaptic } from './utils/haptics';
 import { auth, db } from './firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, setDoc, where } from 'firebase/firestore';
 import { handleFirestoreError, OperationType } from './utils/firestoreError';
+import {
+  STORE_OWNER_EMAIL,
+  normalizeSyncedProduct,
+  saveSyncedProductsToFirestore,
+} from './utils/storeSync';
 
 export default function App() {
   const [activePage, setActivePage] = useState<ActivePage>('home');
@@ -68,6 +74,11 @@ export default function App() {
   const [isStudioOpen, setIsStudioOpen] = useState(false);
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const [isWishlistOpen, setIsWishlistOpen] = useState(false);
+  const [isStoreSyncOpen, setIsStoreSyncOpen] = useState(false);
+
+  // Synced External Store Catalog (Payhip, Gumroad, Webhooks)
+  const [firestoreSyncedProducts, setFirestoreSyncedProducts] = useState<Product[]>([]);
+  const [serverExternalProducts, setServerExternalProducts] = useState<Product[]>([]);
 
   // Accessibility State
   const [highContrast, setHighContrast] = useState<boolean>(() => {
@@ -80,6 +91,65 @@ export default function App() {
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const [lastVoiceCommand, setLastVoiceCommand] = useState('');
   const [lastVoiceMessage, setLastVoiceMessage] = useState('');
+
+  // Fetch webhook & Gumroad auto-synced products from server
+  const refreshExternalCatalog = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/catalog/external');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (Array.isArray(data.products)) {
+        setServerExternalProducts(data.products.map((p: any) => normalizeSyncedProduct(p)));
+      }
+    } catch {
+      // Non-fatal network notice
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshExternalCatalog();
+    const intervalId = window.setInterval(refreshExternalCatalog, 60000);
+    return () => window.clearInterval(intervalId);
+  }, [refreshExternalCatalog]);
+
+  // Real-time Firestore listener for synced external products (Payhip / Gumroad / Webhooks)
+  useEffect(() => {
+    const syncedPath = 'synced_products';
+    const syncedQuery = query(
+      collection(db, syncedPath),
+      where('source', 'in', ['payhip', 'gumroad', 'custom']),
+      limit(100)
+    );
+
+    const unsubscribe = onSnapshot(
+      syncedQuery,
+      (snapshot) => {
+        const list: Product[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          list.push(normalizeSyncedProduct({ ...data, id: docSnap.id } as any, data.createdAt));
+        });
+        setFirestoreSyncedProducts(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, syncedPath);
+      }
+    );
+
+    return () => unsubscribe();
+  }, []);
+
+  // Auto-promote server webhook/Gumroad items to permanent Firestore catalog when Store Owner is signed in
+  useEffect(() => {
+    if (!user?.emailVerified || user.email !== STORE_OWNER_EMAIL) return;
+    if (serverExternalProducts.length === 0) return;
+
+    const existingIds = new Set(firestoreSyncedProducts.map((p) => p.id));
+    const missingInFirestore = serverExternalProducts.filter((p) => !existingIds.has(p.id));
+    if (missingInFirestore.length > 0) {
+      saveSyncedProductsToFirestore(missingInFirestore).catch(() => {});
+    }
+  }, [user, serverExternalProducts, firestoreSyncedProducts]);
 
   // Listen to Firebase Auth state and sync with Firestore User Profile
   useEffect(() => {
@@ -316,6 +386,28 @@ export default function App() {
     setUnreadNotifCount((prev) => prev + 1);
   };
 
+  // Merge built-in curated EDSER products with live Firestore & webhook/Gumroad external catalog
+  const allProducts = React.useMemo(() => {
+    const mergedMap = new Map<string, Product>();
+    for (const p of PRODUCTS) {
+      mergedMap.set(p.id, { ...p, source: 'edser' });
+    }
+    for (const p of serverExternalProducts) {
+      mergedMap.set(p.id, p);
+    }
+    for (const p of firestoreSyncedProducts) {
+      mergedMap.set(p.id, p);
+    }
+    return Array.from(mergedMap.values());
+  }, [serverExternalProducts, firestoreSyncedProducts]);
+
+  const syncedExternalOnly = React.useMemo(() => {
+    const map = new Map<string, Product>();
+    for (const p of serverExternalProducts) map.set(p.id, p);
+    for (const p of firestoreSyncedProducts) map.set(p.id, p);
+    return Array.from(map.values());
+  }, [serverExternalProducts, firestoreSyncedProducts]);
+
   const totalCartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const cartProductIds = cart.map((item) => item.product.id);
 
@@ -350,13 +442,14 @@ export default function App() {
         onOpenAuth={() => setIsAuthOpen(true)}
         onOpenChat={() => setIsChatOpen(true)}
         onOpenStudio={() => setIsStudioOpen(true)}
+        onOpenStoreSync={() => setIsStoreSyncOpen(true)}
       />
 
       {/* Main Content Area */}
       <main id="main-content" className="flex-1" tabIndex={-1}>
         {activePage === 'home' && (
           <HomeView
-            products={PRODUCTS}
+            products={allProducts}
             onSelectProduct={(p) => setSelectedProduct(p)}
             onAddToCart={handleAddToCart}
             cartProductIds={cartProductIds}
@@ -372,7 +465,7 @@ export default function App() {
 
         {activePage === 'shop' && (
           <ShopView
-            products={PRODUCTS}
+            products={allProducts}
             initialCategory="all"
             onSelectProduct={(p) => setSelectedProduct(p)}
             onAddToCart={handleAddToCart}
@@ -384,7 +477,7 @@ export default function App() {
 
         {activePage === 'planners' && (
           <ShopView
-            products={PRODUCTS}
+            products={allProducts}
             initialCategory="planners-organization"
             onSelectProduct={(p) => setSelectedProduct(p)}
             onAddToCart={handleAddToCart}
@@ -396,7 +489,7 @@ export default function App() {
 
         {activePage === 'kids' && (
           <ShopView
-            products={PRODUCTS}
+            products={allProducts}
             initialCategory="kids-activities"
             onSelectProduct={(p) => setSelectedProduct(p)}
             onAddToCart={handleAddToCart}
@@ -429,6 +522,7 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenNotifications={() => setIsNotifOpen(true)}
+        onOpenStoreSync={() => setIsStoreSyncOpen(true)}
       />
 
       {/* Modals & Slide-Out Panels */}
@@ -465,7 +559,7 @@ export default function App() {
         isOpen={isWishlistOpen}
         onClose={() => setIsWishlistOpen(false)}
         wishlistIds={wishlistIds}
-        allProducts={PRODUCTS}
+        allProducts={allProducts}
         onToggleWishlist={handleToggleWishlist}
         onAddToCart={handleAddToCart}
         cartProductIds={cartProductIds}
@@ -487,7 +581,7 @@ export default function App() {
       <SearchBarModal
         isOpen={isSearchOpen}
         onClose={() => setIsSearchOpen(false)}
-        products={PRODUCTS}
+        products={allProducts}
         onSelectProduct={(p) => setSelectedProduct(p)}
         initialQuery={searchInitialQuery}
       />
@@ -514,6 +608,7 @@ export default function App() {
         onClose={() => setIsAuthOpen(false)}
         user={user}
         onOpenLibrary={() => setIsLibraryOpen(true)}
+        onOpenStoreSync={() => setIsStoreSyncOpen(true)}
       />
 
       {/* Gemini AI Assistant Modal (Multi-turn Chat, Search/Maps Grounding, Audio Transcription) */}
@@ -533,10 +628,24 @@ export default function App() {
         isOpen={isLibraryOpen}
         onClose={() => setIsLibraryOpen(false)}
         user={user}
+        products={allProducts}
         onOpenAuth={() => {
           setIsLibraryOpen(false);
           setIsAuthOpen(true);
         }}
+      />
+
+      {/* Store Sync & Multi-Platform Automation Hub (Payhip, Gumroad & Webhooks) */}
+      <StoreSyncModal
+        isOpen={isStoreSyncOpen}
+        onClose={() => setIsStoreSyncOpen(false)}
+        user={user}
+        onOpenAuth={() => {
+          setIsStoreSyncOpen(false);
+          setIsAuthOpen(true);
+        }}
+        syncedProducts={syncedExternalOnly}
+        onRefreshExternalCatalog={refreshExternalCatalog}
       />
 
     </div>

@@ -6,9 +6,10 @@ import { triggerHaptic } from '../utils/haptics';
 interface FooterProps {
   onNavigate: (page: ActivePage) => void;
   onOpenNotifications: () => void;
+  onOpenStoreSync: () => void;
 }
 
-export const Footer: React.FC<FooterProps> = ({ onNavigate, onOpenNotifications }) => {
+export const Footer: React.FC<FooterProps> = ({ onNavigate, onOpenNotifications, onOpenStoreSync }) => {
   const handleNav = (page: ActivePage) => {
     triggerHaptic('light');
     onNavigate(page);
@@ -148,6 +149,17 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate, onOpenNotifications 
                   className="hover:text-[#70826E] transition-colors text-left"
                 >
                   About EDSER
+                </button>
+              </li>
+              <li>
+                <button
+                  onClick={() => {
+                    triggerHaptic('light');
+                    onOpenStoreSync();
+                  }}
+                  className="hover:text-[#70826E] transition-colors text-left text-xs text-[#70826E] font-medium"
+                >
+                  Store Sync & Automation (Payhip / Gumroad)
                 </button>
               </li>
               <li>

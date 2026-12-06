@@ -92,12 +92,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
         <div className="space-y-2">
           {/* Unboxed Metadata with Typographic Separators */}
-          <div className="flex items-center gap-1.5 text-xs font-medium text-[#70826E]">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-[#70826E]">
             <span>{product.categoryLabel}</span>
             <span aria-hidden="true" className="text-stone-300">·</span>
             <span className="flex items-center gap-1 text-stone-500">
               <Download className="w-3 h-3" aria-hidden="true" />
-              Instant Download
+              {product.source === 'payhip'
+                ? 'Payhip Store'
+                : product.source === 'gumroad'
+                ? 'Gumroad Store'
+                : 'Instant Download'}
             </span>
           </div>
 

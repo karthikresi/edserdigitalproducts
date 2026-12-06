@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { ActivePage } from '../types';
-import { ShoppingBag, Bell, Search, Menu, X, Mic, MicOff, Sun, Moon, Bot, Sparkles, User as UserIcon, Heart } from 'lucide-react';
+import { ShoppingBag, Bell, Search, Menu, X, Mic, MicOff, Sun, Moon, Bot, Sparkles, User as UserIcon, Heart, RefreshCw } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
 import { User } from 'firebase/auth';
+import { STORE_OWNER_EMAIL } from '../utils/storeSync';
 
 interface HeaderProps {
   activePage: ActivePage;
@@ -22,6 +23,7 @@ interface HeaderProps {
   onOpenAuth: () => void;
   onOpenChat: () => void;
   onOpenStudio: () => void;
+  onOpenStoreSync: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -42,8 +44,10 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAuth,
   onOpenChat,
   onOpenStudio,
+  onOpenStoreSync,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const isStoreOwner = Boolean(user?.email && user.email === STORE_OWNER_EMAIL);
 
   const handleNavClick = (page: ActivePage) => {
     triggerHaptic('light');
@@ -128,6 +132,21 @@ export const Header: React.FC<HeaderProps> = ({
             <Sparkles className="w-4 h-4 text-[#D48B80]" />
             <span className="hidden md:inline">Creative Studio</span>
           </button>
+
+          {/* Store Owner Automation Sync */}
+          {isStoreOwner && (
+            <button
+              onClick={() => {
+                triggerHaptic('light');
+                onOpenStoreSync();
+              }}
+              className="px-2.5 py-1.5 text-xs font-semibold text-[#2D4A2B] bg-[#EEF2ED] hover:bg-[#E2EBE1] border border-[#C6D6C4] rounded-lg transition-colors flex items-center gap-1.5"
+              title="Sync Payhip & Gumroad Store Automation"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#70826E]" />
+              <span className="hidden lg:inline">Store Sync</span>
+            </button>
+          )}
 
           {/* Quick Search */}
           <button
@@ -330,6 +349,18 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <UserIcon className="w-4 h-4 text-stone-600" />
               <span>{user ? `Account (${user.email})` : 'Sign in with Google'}</span>
+            </button>
+
+            <button
+              onClick={() => {
+                triggerHaptic('light');
+                setMobileMenuOpen(false);
+                onOpenStoreSync();
+              }}
+              className="text-left px-4 py-2.5 rounded-lg text-sm text-[#2D4A2B] bg-[#EEF2ED] hover:bg-[#E2EBE1] flex items-center gap-2 min-h-[44px]"
+            >
+              <RefreshCw className="w-4 h-4 text-[#70826E]" />
+              <span>Store Sync & Automation (Payhip / Gumroad)</span>
             </button>
           </div>
         </div>

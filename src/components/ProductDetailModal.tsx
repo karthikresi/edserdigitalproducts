@@ -21,11 +21,13 @@ import {
   Maximize2,
   Eye,
   FileText,
+  ExternalLink,
 } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
 import { downloadProductPackage } from '../utils/fileDownloader';
 import { PrintPreview } from './PrintPreview';
 import { handleImageFallback } from '../utils/imageFallback';
+import { isValidHttpsUrl } from '../utils/storeSync';
 import { db } from '../firebase';
 import { User } from 'firebase/auth';
 import {
@@ -553,6 +555,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </button>
                 )}
               </div>
+
+              {isValidHttpsUrl(product.externalUrl) && (
+                <a
+                  href={product.externalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[44px] px-5 py-2.5 rounded-lg border border-[#70826E]/40 bg-[#EEF2ED] hover:bg-[#E1EAE0] text-xs sm:text-sm font-semibold text-[#2D4A2B] flex items-center justify-center gap-2 transition-colors"
+                >
+                  <ExternalLink className="w-4 h-4 text-[#70826E]" aria-hidden="true" />
+                  <span>
+                    View & Purchase Directly on {product.source === 'gumroad' ? 'Gumroad' : 'Payhip'} Store
+                  </span>
+                </a>
+              )}
 
               {/* Key Features Bullet List */}
               <div className="pt-4 border-t border-[#EFE9E1] space-y-2">

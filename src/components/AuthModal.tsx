@@ -1,14 +1,16 @@
 import React from 'react';
 import { User } from 'firebase/auth';
 import { signInWithGoogle, signOutUser } from '../firebase';
-import { X, LogIn, LogOut, ShieldCheck, Download, Bookmark, Sparkles } from 'lucide-react';
+import { X, LogIn, LogOut, ShieldCheck, Download, RefreshCw } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
+import { STORE_OWNER_EMAIL } from '../utils/storeSync';
 
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   user: User | null;
   onOpenLibrary: () => void;
+  onOpenStoreSync: () => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -16,6 +18,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   user,
   onOpenLibrary,
+  onOpenStoreSync,
 }) => {
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -123,6 +126,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <Download className="w-4 h-4 text-[#70826E]" />
                 <span>View My Purchased Downloads & Keys</span>
               </button>
+
+              {user.email === STORE_OWNER_EMAIL && (
+                <button
+                  onClick={() => {
+                    triggerHaptic('light');
+                    onClose();
+                    onOpenStoreSync();
+                  }}
+                  className="w-full py-2.5 px-4 bg-[#EEF2ED] border border-[#C6D6C4] hover:bg-[#E2EBE1] text-xs font-semibold text-[#2D4A2B] rounded-lg transition-colors flex items-center justify-center gap-2"
+                >
+                  <RefreshCw className="w-4 h-4 text-[#70826E]" />
+                  <span>Payhip & Gumroad Store Sync Hub</span>
+                </button>
+              )}
             </div>
 
             <button

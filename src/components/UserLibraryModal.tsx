@@ -31,8 +31,9 @@ import {
 } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
 import { downloadProductPackage } from '../utils/fileDownloader';
+import { handleImageFallback, getProductFallbackSvg } from '../utils/imageFallback';
 import { PRODUCTS } from '../data/products';
-import { Order, OrderStatus } from '../types';
+import { Order, OrderStatus, Product } from '../types';
 
 interface FirestoreOrderDoc {
   id: string;
@@ -52,13 +53,15 @@ interface UserLibraryModalProps {
   onClose: () => void;
   user: User | null;
   onOpenAuth?: () => void;
+  products?: Product[];
 }
 
 export const UserLibraryModal: React.FC<UserLibraryModalProps> = ({
   isOpen,
   onClose,
   user,
-  onOpenAuth
+  onOpenAuth,
+  products = PRODUCTS,
 }) => {
   const [orders, setOrders] = useState<FirestoreOrderDoc[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -443,8 +446,34 @@ export const UserLibraryModal: React.FC<UserLibraryModalProps> = ({
                           Digital Items Included ({(order.itemIds || []).length}):
                         </div>
                         <div className="space-y-2">
-                          {(order.itemIds || ['undated-daily-planner']).map((prodId: string) => {
-                            const prod = PRODUCTS.find((p) => p.id === prodId) || PRODUCTS[0];
+                          {(order.itemIds && order.itemIds.length > 0 ? order.itemIds : ['rose-daily-undated-planner']).map((prodId: string) => {
+                            const matched =
+                              products.find((p) => p.id === prodId) ||
+                              (prodId === 'undated-daily-planner'
+                                ? products.find((p) => p.id === 'rose-daily-undated-planner')
+                                : prodId === 'wildlife-coloring-adventure'
+                                ? products.find((p) => p.id === 'my-first-national-parks-adventure')
+                                : undefined);
+                            const prod: Product = matched || {
+                              id: prodId,
+                              title: prodId.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+                              category: 'planners-organization',
+                              categoryLabel: 'Digital Download',
+                              price: order.total || 0,
+                              shortDescription: 'Lifetime digital template access package.',
+                              fullDescription: 'Lifetime digital template access package from your EDSER library.',
+                              image: getProductFallbackSvg(prodId),
+                              formats: ['Printable PDF (300 DPI)'],
+                              sizes: ['US Letter', 'A4'],
+                              includedContents: ['Complete digital download package'],
+                              compatibility: ['Desktop, tablet & home printers'],
+                              printingGuidance: {
+                                recommendedPaper: '28–32 lb (105–120 GSM) smooth paper',
+                                printerSettings: 'Actual Size (100% Scale)',
+                                margins: '0.5–0.6 in safe margins',
+                              },
+                              features: ['Lifetime re-download access'],
+                            };
                             return (
                               <div
                                 key={prodId}
@@ -453,7 +482,9 @@ export const UserLibraryModal: React.FC<UserLibraryModalProps> = ({
                                 <div className="flex items-center gap-3">
                                   <img
                                     src={prod.image}
-                                    alt=""
+                                    alt={prod.title}
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) => handleImageFallback(e, prod.title, prod.category)}
                                     className="w-10 h-10 object-cover rounded-md bg-stone-100 shrink-0 border border-stone-200"
                                   />
                                   <div>
@@ -461,7 +492,7 @@ export const UserLibraryModal: React.FC<UserLibraryModalProps> = ({
                                     <div className="text-[11px] text-stone-500 flex items-center gap-1.5 mt-0.5">
                                       <span>{prod.categoryLabel}</span>
                                       <span>•</span>
-                                      <span>{prod.formats[0]}</span>
+                                      <span>{prod.formats[0] || 'Digital Download'}</span>
                                     </div>
                                   </div>
                                 </div>

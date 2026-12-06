@@ -1,5 +1,7 @@
 export type ProductCategory = 'planners-organization' | 'kids-activities';
 
+export type ProductSource = 'edser' | 'payhip' | 'gumroad' | 'custom';
+
 export type FileFormat = 'Spreadsheet (.xlsx / Google Sheets)' | 'Printable PDF (300 DPI)' | 'Printable PDF Activity Book';
 
 export interface Product {
@@ -23,6 +25,12 @@ export interface Product {
   };
   features: string[];
   ownerNotesPrompt?: string; // Flag for store owner missing details
+  source?: ProductSource;
+  externalUrl?: string;
+  externalId?: string;
+  syncedAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface CartItem {

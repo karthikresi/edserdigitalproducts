@@ -209,6 +209,123 @@
         }
       },
       "required": ["id", "message", "timestamp"]
+    },
+    "SyncedProduct": {
+      "title": "SyncedProduct",
+      "description": "Digital product automatically synced from external storefronts such as Payhip or Gumroad",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Sanitized product document ID",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Product display title",
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "description": "Catalog category slug",
+          "enum": ["planners-organization", "kids-activities"],
+          "maxLength": 64
+        },
+        "categoryLabel": {
+          "type": "string",
+          "description": "Human readable category label",
+          "maxLength": 64
+        },
+        "price": {
+          "type": "number",
+          "description": "Price in USD"
+        },
+        "shortDescription": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "fullDescription": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "image": {
+          "type": "string",
+          "description": "HTTPS product cover image URL",
+          "maxLength": 1024
+        },
+        "source": {
+          "type": "string",
+          "description": "External platform origin",
+          "enum": ["payhip", "gumroad", "custom"],
+          "maxLength": 32
+        },
+        "externalUrl": {
+          "type": "string",
+          "description": "Direct HTTPS URL to product on Payhip or Gumroad",
+          "maxLength": 1024
+        },
+        "externalId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "formats": {
+          "type": "array",
+          "description": "Included file formats"
+        },
+        "sizes": {
+          "type": "array",
+          "description": "Supported print/screen sizes"
+        },
+        "includedContents": {
+          "type": "array",
+          "description": "List of included bundle items"
+        },
+        "compatibility": {
+          "type": "array",
+          "description": "Compatible software and devices"
+        },
+        "printingGuidance": {
+          "type": "object",
+          "description": "Recommended paper, printer settings, margins, and binding tips"
+        },
+        "features": {
+          "type": "array",
+          "description": "Highlighted product features"
+        },
+        "syncedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "category",
+        "categoryLabel",
+        "price",
+        "shortDescription",
+        "fullDescription",
+        "image",
+        "source",
+        "externalUrl",
+        "formats",
+        "sizes",
+        "includedContents",
+        "compatibility",
+        "printingGuidance",
+        "features",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -231,6 +348,10 @@
     "/error_logs/{logId}": {
       "schema": "ClientErrorLog",
       "description": "System and client runtime error logs captured by ErrorBoundary"
+    },
+    "/synced_products/{productId}": {
+      "schema": "SyncedProduct",
+      "description": "Live digital products automatically synced from Payhip, Gumroad, and external stores"
     }
   }
 }

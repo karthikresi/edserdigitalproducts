@@ -2,6 +2,7 @@ import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 
@@ -21,8 +22,9 @@ app.use((_req, res, next) => {
   next();
 });
 
-// JSON body parser with size limit to prevent payload flooding
+// JSON & form-urlencoded body parsers (Gumroad Pings use urlencoded)
 app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
 /**
  * Sanitizes error messages to strictly prevent leaking API keys, credentials,
@@ -610,6 +612,561 @@ app.get('/api/science/botanical', async (req, res) => {
     res.status(500).json({ error: 'Failed to query botanical literature' });
   }
 });
+
+// ============================================================================
+// 8. External Store Automation Engine (Payhip, Gumroad REST API & Webhooks)
+// ============================================================================
+const STORE_ADMIN_EMAIL = 'karthikresi6@gmail.com';
+const DATA_DIR = path.resolve(__dirname, 'data');
+const CATALOG_CACHE_PATH = path.resolve(DATA_DIR, 'external-catalog.json');
+const PAYHIP_STORE_DEFAULT = 'https://payhip.com/KARTHIKRESI';
+
+interface ExternalCatalogRecord {
+  id: string;
+  externalId: string;
+  title: string;
+  category: 'planners-organization' | 'kids-activities';
+  categoryLabel: string;
+  price: number;
+  shortDescription: string;
+  fullDescription: string;
+  image: string;
+  source: 'payhip' | 'gumroad' | 'custom';
+  externalUrl: string;
+  formats: string[];
+  sizes: string[];
+  includedContents: string[];
+  compatibility: string[];
+  printingGuidance: {
+    recommendedPaper: string;
+    printerSettings: string;
+    margins: string;
+    bindingTips: string;
+  };
+  features: string[];
+  syncedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+let lastAutoSyncAt: string | null = null;
+let lastAutoSyncError: string | null = null;
+
+function getFirebaseWebApiKey(): string | null {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    return typeof cfg.apiKey === 'string' && cfg.apiKey.length > 0 ? cfg.apiKey : null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyAdminRequest(req: express.Request): Promise<{ ok: boolean; email?: string; error?: string }> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return { ok: false, error: 'Missing Authorization Bearer token' };
+  }
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length > 4096) {
+    return { ok: false, error: 'Invalid ID token format' };
+  }
+  const apiKey = getFirebaseWebApiKey();
+  if (!apiKey) {
+    return { ok: false, error: 'Firebase configuration missing on server' };
+  }
+  try {
+    const resp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    });
+    if (!resp.ok) {
+      return { ok: false, error: 'Invalid or expired Firebase session token' };
+    }
+    const payload = await resp.json() as { users?: Array<{ email?: string; emailVerified?: boolean }> };
+    const account = payload.users?.[0];
+    if (!account || account.emailVerified !== true || account.email !== STORE_ADMIN_EMAIL) {
+      return { ok: false, error: 'Store Owner verification required' };
+    }
+    return { ok: true, email: account.email };
+  } catch {
+    return { ok: false, error: 'Unable to verify admin identity' };
+  }
+}
+
+function timingSafeSecretMatch(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function sanitizeServerProductId(raw: string, source: 'payhip' | 'gumroad' | 'custom'): string {
+  const clean = raw
+    .toLowerCase()
+    .replace(/^https?:\/\/(www\.)?(payhip\.com|gumroad\.com)\/(b|l)\//i, '')
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 96);
+  return `${source}-${clean || Date.now()}`.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+}
+
+function decodeBasicEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;|&rsquo;|&lsquo;/g, "'")
+    .replace(/&ndash;/g, '–')
+    .replace(/&mdash;/g, '—')
+    .replace(/&nbsp;/g, ' ');
+}
+
+function normalizeServerProduct(raw: any, defaultSource: 'payhip' | 'gumroad' | 'custom' = 'payhip'): ExternalCatalogRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawTitle = decodeBasicEntities(String(raw.title || raw.name || raw.product_name || '').replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!rawTitle) return null;
+
+  const title = rawTitle.slice(0, 200);
+  const rawDesc = decodeBasicEntities(String(raw.fullDescription || raw.description || raw.shortDescription || '').replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const lowerCombined = `${title} ${rawDesc}`.toLowerCase();
+  const category: 'planners-organization' | 'kids-activities' =
+    raw.category === 'kids-activities' ||
+    lowerCombined.includes('kid') ||
+    lowerCombined.includes('child') ||
+    lowerCombined.includes('coloring') ||
+    lowerCombined.includes('activity book') ||
+    lowerCombined.includes('explorer')
+      ? 'kids-activities'
+      : 'planners-organization';
+
+  const categoryLabel = category === 'kids-activities' ? 'Kids’ Activities' : 'Planners & Organization';
+
+  const candidateUrl = String(raw.externalUrl || raw.short_url || raw.url || raw.permalink || PAYHIP_STORE_DEFAULT).trim();
+  let externalUrl = PAYHIP_STORE_DEFAULT;
+  try {
+    const parsedUrl = new URL(candidateUrl);
+    if (parsedUrl.protocol === 'https:') {
+      externalUrl = parsedUrl.toString().slice(0, 1024);
+    }
+  } catch {
+    externalUrl = PAYHIP_STORE_DEFAULT;
+  }
+
+  const source: 'payhip' | 'gumroad' | 'custom' =
+    raw.source === 'gumroad' || externalUrl.includes('gumroad.com')
+      ? 'gumroad'
+      : raw.source === 'custom'
+      ? 'custom'
+      : defaultSource;
+
+  let price = 0;
+  if (typeof raw.price === 'number' && Number.isFinite(raw.price)) {
+    // Gumroad API returns price in cents (e.g. 900 = $9.00) when source === 'gumroad' and raw.fromGumroadApi is true
+    price = raw.fromGumroadApi ? Number((raw.price / 100).toFixed(2)) : Number(raw.price.toFixed(2));
+  } else if (typeof raw.price === 'string' || typeof raw.formatted_price === 'string') {
+    const pStr = String(raw.formatted_price || raw.price);
+    if (!pStr.toLowerCase().includes('free')) {
+      const m = pStr.replace(/,/g, '').match(/(\d+(?:\.\d{1,2})?)/);
+      if (m) price = parseFloat(m[1]);
+    }
+  }
+  price = Math.max(0, Math.min(10000, price));
+
+  const candidateImage = String(raw.image || raw.thumbnail_url || raw.preview_url || '').trim();
+  let image = '';
+  if (candidateImage.startsWith('//')) {
+    image = `https:${candidateImage}`.slice(0, 1024);
+  } else if (candidateImage.startsWith('https://') || candidateImage.startsWith('/')) {
+    image = candidateImage.slice(0, 1024);
+  } else {
+    image = '/images/hero_edser_lifestyle_1791993264904.jpg';
+  }
+
+  const extId = String(raw.externalId || raw.id || externalUrl).slice(0, 128);
+  const id = sanitizeServerProductId(raw.id ? String(raw.id) : extId || title, source);
+  const nowIso = new Date().toISOString();
+
+  return {
+    id,
+    externalId: extId,
+    title,
+    category,
+    categoryLabel,
+    price,
+    shortDescription: (rawDesc || `Instant digital download from ${source === 'gumroad' ? 'Gumroad' : 'Payhip'}.`).slice(0, 400),
+    fullDescription: (rawDesc || `${title} — curated digital download synced directly from ${source === 'gumroad' ? 'Gumroad' : 'Payhip'}.`).slice(0, 4000),
+    image,
+    source,
+    externalUrl,
+    formats: Array.isArray(raw.formats) && raw.formats.length > 0
+      ? raw.formats.map((f: any) => String(f).slice(0, 200)).slice(0, 10)
+      : ['Printable High-Res PDF / Digital Download'],
+    sizes: ['US Letter (8.5 × 11 in)', 'A4 (210 × 297 mm)'],
+    includedContents: [
+      `Instant digital access via ${source === 'gumroad' ? 'Gumroad' : 'Payhip'}`,
+      'Print-ready high-resolution files',
+      'Personal household printing license',
+    ],
+    compatibility: [
+      'Desktop & mobile PDF/spreadsheet viewers',
+      'Tablet note-taking apps (GoodNotes, Notability)',
+      'Standard home & office printers',
+    ],
+    printingGuidance: {
+      recommendedPaper: '24–32 lb (90–120 gsm) smooth bright white or ivory paper.',
+      printerSettings: 'Select "Actual Size" (100% scale) in printer dialog.',
+      margins: 'Pre-configured 0.5-inch safe print margins.',
+      bindingTips: 'Ready for binder rings, clipboard display, or coil binding.',
+    },
+    features: [
+      `Automatically synced from ${source === 'gumroad' ? 'Gumroad' : 'Payhip'}`,
+      'Instant digital download',
+      'Unlimited household reprints',
+    ],
+    syncedAt: nowIso,
+    createdAt: raw.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+function readExternalCatalogCache(): ExternalCatalogRecord[] {
+  try {
+    if (!CATALOG_CACHE_PATH.startsWith(DATA_DIR + path.sep)) return [];
+    if (!fs.existsSync(CATALOG_CACHE_PATH)) return [];
+    const parsed = JSON.parse(fs.readFileSync(CATALOG_CACHE_PATH, 'utf-8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeExternalCatalogCache(items: ExternalCatalogRecord[]): void {
+  try {
+    if (!CATALOG_CACHE_PATH.startsWith(DATA_DIR + path.sep)) return;
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(CATALOG_CACHE_PATH, JSON.stringify(items.slice(0, 200), null, 2), 'utf-8');
+  } catch (err) {
+    console.warn('Could not persist external catalog cache:', sanitizeErrorMessage(err, 'FS write notice'));
+  }
+}
+
+function upsertExternalCatalogItems(newItems: ExternalCatalogRecord[]): ExternalCatalogRecord[] {
+  const existing = readExternalCatalogCache();
+  const map = new Map<string, ExternalCatalogRecord>();
+  for (const item of existing) {
+    map.set(item.id, item);
+  }
+  for (const item of newItems) {
+    const prev = map.get(item.id);
+    map.set(item.id, {
+      ...item,
+      createdAt: prev?.createdAt || item.createdAt,
+    });
+  }
+  const merged = Array.from(map.values());
+  writeExternalCatalogCache(merged);
+  return merged;
+}
+
+function parsePayhipHtmlServer(html: string): ExternalCatalogRecord[] {
+  const results: ExternalCatalogRecord[] = [];
+  const seen = new Set<string>();
+
+  // Extract JSON-LD structured data if present
+  const ldMatches = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  for (const match of ldMatches) {
+    try {
+      const json = JSON.parse(match[1]);
+      const list = Array.isArray(json)
+        ? json
+        : Array.isArray(json.itemListElement)
+        ? json.itemListElement.map((el: any) => el.item || el)
+        : [json];
+      for (const entry of list) {
+        if (entry && entry['@type'] === 'Product' && entry.name) {
+          const url = String(entry.url || PAYHIP_STORE_DEFAULT);
+          if (!seen.has(url)) {
+            seen.add(url);
+            const norm = normalizeServerProduct({
+              title: entry.name,
+              price: entry.offers?.price ?? entry.price ?? 0,
+              description: entry.description || '',
+              image: Array.isArray(entry.image) ? entry.image[0] : entry.image,
+              externalUrl: url,
+              source: 'payhip',
+            });
+            if (norm) results.push(norm);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed JSON-LD block
+    }
+  }
+
+  // Extract Payhip /b/<slug> anchors
+  const anchorRegex = /<a[^>]+href=["']((?:https:\/\/payhip\.com)?\/b\/[a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = anchorRegex.exec(html)) !== null) {
+    const rawHref = m[1];
+    const fullUrl = rawHref.startsWith('http') ? rawHref : `https://payhip.com${rawHref}`;
+    if (seen.has(fullUrl)) continue;
+    const innerText = m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const imgMatch = m[2].match(/<img[^>]+(?:src|data-src)=["']([^"']+)["']/i);
+    if (innerText.length >= 2) {
+      seen.add(fullUrl);
+      const norm = normalizeServerProduct({
+        title: innerText.slice(0, 160),
+        image: imgMatch ? imgMatch[1] : '',
+        externalUrl: fullUrl,
+        source: 'payhip',
+      });
+      if (norm) results.push(norm);
+    }
+  }
+
+  return results;
+}
+
+async function syncGumroadCatalogFromApi(): Promise<{ synced: ExternalCatalogRecord[]; error?: string }> {
+  const token = process.env.GUMROAD_ACCESS_TOKEN?.trim();
+  if (!token) {
+    return { synced: [], error: 'GUMROAD_ACCESS_TOKEN is not configured on the server.' };
+  }
+  try {
+    const allGumroadProducts: any[] = [];
+    let pageKey: string | undefined;
+    let pagesFetched = 0;
+
+    while (pagesFetched < 20) {
+      const url = new URL('https://api.gumroad.com/v2/products');
+      url.searchParams.set('access_token', token);
+      if (pageKey) {
+        url.searchParams.set('page_key', pageKey);
+      }
+
+      const resp = await fetch(url.toString());
+      if (!resp.ok) {
+        lastAutoSyncError = `Gumroad API returned HTTP ${resp.status}`;
+        return { synced: [], error: lastAutoSyncError };
+      }
+      const data = await resp.json() as { success?: boolean; products?: any[]; next_page_key?: string };
+      if (!data.success || !Array.isArray(data.products)) {
+        lastAutoSyncError = 'Unexpected response from Gumroad Products API';
+        return { synced: [], error: lastAutoSyncError };
+      }
+
+      allGumroadProducts.push(...data.products);
+      pagesFetched += 1;
+
+      if (!data.next_page_key) break;
+      pageKey = data.next_page_key;
+    }
+
+    const normalized: ExternalCatalogRecord[] = [];
+    for (const gp of allGumroadProducts) {
+      if (gp.published === false || gp.deleted === true) continue;
+      const item = normalizeServerProduct(
+        {
+          id: gp.id,
+          externalId: gp.id,
+          title: gp.name,
+          price: gp.price,
+          fromGumroadApi: true,
+          description: gp.description || gp.custom_summary || '',
+          image: gp.preview_url || gp.thumbnail_url || '',
+          externalUrl: gp.short_url || `https://gumroad.com/l/${gp.custom_permalink || gp.id}`,
+          source: 'gumroad',
+        },
+        'gumroad'
+      );
+      if (item) normalized.push(item);
+    }
+    upsertExternalCatalogItems(normalized);
+    lastAutoSyncAt = new Date().toISOString();
+    lastAutoSyncError = null;
+    return { synced: normalized };
+  } catch (err: any) {
+    lastAutoSyncError = sanitizeErrorMessage(err, 'Failed to connect to Gumroad API');
+    return { synced: [], error: lastAutoSyncError };
+  }
+}
+
+// Public read endpoint so all website visitors receive webhook/API-synced products live
+app.get('/api/catalog/external', (_req, res) => {
+  const items = readExternalCatalogCache();
+  res.json({
+    products: items,
+    lastAutoSyncAt,
+  });
+});
+
+// Safe non-secret integration status check
+app.get('/api/sync/status', (_req, res) => {
+  const cached = readExternalCatalogCache();
+  res.json({
+    gumroadConfigured: Boolean(process.env.GUMROAD_ACCESS_TOKEN && process.env.GUMROAD_ACCESS_TOKEN.trim().length > 0),
+    webhookSecretConfigured: Boolean(process.env.STORE_SYNC_WEBHOOK_SECRET && process.env.STORE_SYNC_WEBHOOK_SECRET.trim().length > 0),
+    payhipStoreUrl: PAYHIP_STORE_DEFAULT,
+    cachedExternalCount: cached.length,
+    lastAutoSyncAt,
+    lastAutoSyncError,
+  });
+});
+
+// Admin-only Gumroad API instant sync
+app.post('/api/sync/gumroad', async (req, res) => {
+  const authCheck = await verifyAdminRequest(req);
+  if (!authCheck.ok) {
+    return res.status(401).json({ error: authCheck.error });
+  }
+  const result = await syncGumroadCatalogFromApi();
+  if (result.error) {
+    return res.status(400).json({ error: result.error, products: [] });
+  }
+  res.json({
+    products: result.synced,
+    lastAutoSyncAt,
+  });
+});
+
+// Admin-only Payhip store fetch with strict SSRF allowlist & Cloudflare detection
+app.post('/api/sync/payhip-fetch', async (req, res) => {
+  const authCheck = await verifyAdminRequest(req);
+  if (!authCheck.ok) {
+    return res.status(401).json({ error: authCheck.error });
+  }
+
+  const rawUrl = typeof req.body?.storeUrl === 'string' ? req.body.storeUrl.trim() : PAYHIP_STORE_DEFAULT;
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    return res.status(400).json({ error: 'Invalid URL format.' });
+  }
+
+  if (parsedUrl.protocol !== 'https:' || (parsedUrl.hostname !== 'payhip.com' && parsedUrl.hostname !== 'www.payhip.com')) {
+    return res.status(400).json({ error: 'Only official https://payhip.com store URLs are permitted.' });
+  }
+
+  try {
+    const response = await fetch(parsedUrl.toString(), {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+      redirect: 'manual',
+    });
+
+    const html = await response.text();
+    const isCloudflareChallenge =
+      response.status === 403 ||
+      response.status === 503 ||
+      html.includes('Attention Required! | Cloudflare') ||
+      html.includes('cf-error-details');
+
+    if (isCloudflareChallenge) {
+      return res.status(200).json({
+        cloudflareBlocked: true,
+        products: [],
+        message: 'Payhip Cloudflare protection blocked direct server fetch from cloud IPs. Use the 1-Click Payhip Bookmarklet or Paste Storefront HTML/URLs inside Store Sync Hub.',
+      });
+    }
+
+    const extracted = parsePayhipHtmlServer(html);
+    if (extracted.length > 0) {
+      upsertExternalCatalogItems(extracted);
+      lastAutoSyncAt = new Date().toISOString();
+    }
+
+    res.json({
+      cloudflareBlocked: false,
+      products: extracted,
+      message: extracted.length > 0
+        ? `Fetched ${extracted.length} product(s) from Payhip.`
+        : 'Payhip responded, but no structured product cards were found automatically. Try the 1-Click Bookmarklet or Paste HTML tab.',
+    });
+  } catch (err: any) {
+    res.status(502).json({
+      error: sanitizeErrorMessage(err, 'Failed to reach Payhip storefront.'),
+    });
+  }
+});
+
+// Authenticated automation webhook for Zapier, Make.com, Pipedream, OttoKit, & Gumroad Pings
+app.post('/api/webhooks/store-sync', (req, res) => {
+  const configuredSecret = process.env.STORE_SYNC_WEBHOOK_SECRET?.trim();
+  if (!configuredSecret) {
+    return res.status(503).json({
+      error: 'STORE_SYNC_WEBHOOK_SECRET is not configured in server environment settings.',
+    });
+  }
+
+  const providedSecret = String(req.headers['x-webhook-secret'] || req.query.secret || '').trim();
+  if (!providedSecret || !timingSafeSecretMatch(providedSecret, configuredSecret)) {
+    return res.status(401).json({ error: 'Unauthorized webhook request.' });
+  }
+
+  const body = req.body;
+  const rawList = Array.isArray(body)
+    ? body
+    : Array.isArray(body?.products)
+    ? body.products
+    : body && (body.title || body.name || body.product_name)
+    ? [body]
+    : [];
+
+  if (rawList.length === 0) {
+    return res.status(400).json({ error: 'No product fields (title or name) found in webhook payload.' });
+  }
+
+  const normalized: ExternalCatalogRecord[] = [];
+  for (const entry of rawList.slice(0, 50)) {
+    const isGumroadPing = Boolean(entry.seller_id || entry.product_name || entry.sale_id);
+    const item = normalizeServerProduct(
+      {
+        id: entry.id || entry.product_id,
+        externalId: entry.externalId || entry.product_id || entry.id,
+        title: entry.title || entry.name || entry.product_name,
+        price: entry.price ?? entry.formatted_price,
+        fromGumroadApi: isGumroadPing && typeof entry.price === 'string' && /^\d+$/.test(entry.price),
+        description: entry.fullDescription || entry.description || entry.shortDescription || '',
+        image: entry.image || entry.thumbnail_url || entry.preview_url || '',
+        externalUrl: entry.externalUrl || entry.url || entry.short_url || entry.product_permalink || PAYHIP_STORE_DEFAULT,
+        source: entry.source || (isGumroadPing ? 'gumroad' : 'payhip'),
+        category: entry.category,
+      },
+      isGumroadPing ? 'gumroad' : 'payhip'
+    );
+    if (item) normalized.push(item);
+  }
+
+  upsertExternalCatalogItems(normalized);
+  lastAutoSyncAt = new Date().toISOString();
+
+  res.status(200).json({
+    ok: true,
+    syncedCount: normalized.length,
+    products: normalized,
+  });
+});
+
+// Background auto-polling for Gumroad every 5 minutes when token is configured
+if (process.env.GUMROAD_ACCESS_TOKEN && process.env.GUMROAD_ACCESS_TOKEN.trim().length > 0) {
+  syncGumroadCatalogFromApi();
+  setInterval(() => {
+    syncGumroadCatalogFromApi();
+  }, 5 * 60 * 1000);
+}
 
 // Vite middleware in dev / static in prod (with resilient fallback if dist/ does not exist)
 const portArgIndex = process.argv.indexOf('--port');
